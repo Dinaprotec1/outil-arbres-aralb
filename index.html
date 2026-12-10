@@ -589,7 +589,9 @@ function autoObs(r){
 
 /* ---------- fiche au format de Guillaume ---------- */
 function fiche(r){
-  const a = r.an || {}; const pl = (a.parcs || []).filter(p => p.m2 >= Math.max(60, 0.05 * (a.area || 0)) || p.m2 / (a.area||1) > 0.15);
+  /* parcelles citées (choix du 10 décembre) : celles qui portent une vraie part du bois, au moins 2 000 m² ou 40 % de sa surface ; toujours au moins la principale */
+  const a = r.an || {}; const ps = (a.parcs || []).slice().sort((x, y) => y.m2 - x.m2);
+  const pl = ps.filter((p, i) => (i === 0 && p.m2 >= 20) || p.m2 >= 2000 || p.m2 >= 0.4 * (a.area || 0));
   const zs = (a.zones || []).filter((z, i) => i === 0 || z.m2 >= 0.15 * (a.area || 1)).map(z => z.lib);
   const zp = zs.length ? zs.map(z => z.toUpperCase()).join(' et ') : '[zone]';
   const dem = r.dem || '[protection à choisir]';

@@ -148,6 +148,7 @@ h2 small{font-weight:400;color:var(--mut);font-size:12px}
     <h2><span class="num">4</span> Faire les fiches</h2>
     <button id="bPdf" title="Les PDF téléchargés depuis les liens « Note d'urbanisme »">Joindre les notes d'urbanisme (PDF)</button>
     <p class="hint" id="pdfN"></p>
+    <details id="manqD" style="display:none;margin-top:4px"><summary id="manqS"></summary><p class="hint">Clique sur chaque lien : la note s'ouvre, enregistre-la (Ctrl + S) sans changer son nom, puis joins-les toutes d'un coup avec le bouton ci-dessus.</p><div class="links" id="manqL"></div></details>
     <button class="acc" id="bExpDoc" style="margin-top:6px">Créer les fiches Word</button>
     <p class="hint">Fiches au format de Guillaume, plans et vues aériennes compris. Compte une à deux minutes.</p>
   </div>
@@ -673,6 +674,7 @@ $('bCopy').onclick = async () => { const r = cur(); if (!r) return; try { await 
 /* ---------- liste ---------- */
 function renderList(){
   $('nb').textContent = reps.length ? `(${reps.length})` : '';
+  if (typeof manquantes === 'function') manquantes();
   $('empty').style.display = reps.length ? 'none' : 'block';
   const flt = $('flt').value;
   for (const id of [...chk]) if (!reps.some(r => r.id === id)) chk.delete(id);
@@ -747,7 +749,13 @@ async function notesLoad(){ try { const db = await idb(); const st = db.transact
   const keys = await new Promise(r => { const q = st.getAllKeys(); q.onsuccess = () => r(q.result); q.onerror = () => r([]); });
   const vals = await new Promise(r => { const q = st.getAll(); q.onsuccess = () => r(q.result); q.onerror = () => r([]); });
   keys.forEach((k, i) => NOTES[k] = vals[i]); notesInfo(); } catch(e) {} }
-const notesInfo = () => { $('pdfN').textContent = Object.keys(NOTES).length ? `${Object.keys(NOTES).length} note(s) jointe(s) : ${Object.keys(NOTES).sort().join(', ')}` : ''; };
+const notesInfo = () => { $('pdfN').textContent = Object.keys(NOTES).length ? `${Object.keys(NOTES).length} note(s) jointe(s)` : ''; manquantes(); };
+/* liste des notes d'urbanisme encore à télécharger, avec un lien par parcelle */
+function manquantes(){ try {
+  const m = new Map(); for (const r of reps) { if (r.st === '3' || !r.an || r.an.err) continue; for (const q of fiche(r).pl) if (!NOTES[q.ref] && !GUILLAUME.includes(q.id) && niuUrl(q)) m.set(q.ref, q); }
+  $('manqD').style.display = m.size ? 'block' : 'none'; $('manqS').textContent = `Notes à télécharger : ${m.size}`;
+  $('manqL').innerHTML = [...m.values()].sort((a, b) => a.ref.localeCompare(b.ref)).map(q => `<a href="${esc(niuUrl(q))}" target="_blank" rel="noopener">${esc(q.ref)}</a>`).join(' ');
+} catch(e) {} }
 notesLoad();
 const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('chargement impossible : ' + src)); document.head.appendChild(s); });
 async function libs(needPdf){

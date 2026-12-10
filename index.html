@@ -417,7 +417,8 @@ async function wfsVeg(bb){
 }
 /* Critères de pertinence : chaque groupe retenu dit pourquoi. Seuils ajustables ici. */
 const ZN = ['Nn', 'Ns', 'Nf'];
-const PERT = {petiteParcelle:1000, prolonge:100, espacePublic:150, ensemble:600, coeurIlot:2500, grandsArbres:20, grandsArbresSurf:200};
+/* seuils retenus le 10 décembre : gros bois (2 500 m² et plus) et bois d'au moins 1 000 m² qui prolongent un espace déjà protégé */
+const PERT = {gros:2500, prolongeMin:1000, petiteParcelle:1000, prolonge:100, espacePublic:150, ensemble:600, coeurIlot:2500, grandsArbres:20, grandsArbresSurf:200};
 function judge(o){
   const fs = o.sm / o.c, fp = o.pub / o.c, bw = o.x1 - o.x0 + 1, bh = o.y1 - o.y0 + 1, el = Math.max(bw, bh) / Math.min(bw, bh), r = [];
   if (o.adj && o.m2 >= PERT.prolonge) r.push('prolonge une protection existante');
@@ -425,7 +426,7 @@ function judge(o){
   if (o.m2 >= PERT.ensemble && fs < 0.6) r.push('ensemble boisé');
   if (o.m2 >= PERT.coeurIlot && fs >= 0.6) r.push("cœur d'îlot boisé (jardins)");
   if (o.hm >= PERT.grandsArbres && o.m2 >= PERT.grandsArbresSurf && fs < 0.6) r.push(`grands arbres (${Math.round(o.hm)} m)`);
-  o.why = r; o.ok = r.length > 0; o.el = el; o.fs = fs; o.fp = fp;
+  o.why = r; o.ok = r.length > 0 && (o.m2 >= PERT.gros || (o.adj && o.m2 >= PERT.prolongeMin)); o.el = el; o.fs = fs; o.fp = fp;
   o.score = o.m2 * (1 + (o.adj ? 1 : 0) + (fp >= 0.5 ? 0.5 : 0) + (o.hm >= PERT.grandsArbres ? 0.5 : 0));
 }
 async function detect(){
@@ -962,8 +963,9 @@ $('bExpDoc').onclick = async () => {
     let k = 0;
     const link = (t, url) => new D2.Paragraph({spacing:{after:200}, children:[new D2.ExternalHyperlink({link:url, children:[new D2.TextRun({text:t, font:'Calibri', size:18, color:'1F4D9B', underline:{}})]})]});
     const todo = (t) => p(t, {it:true, color:'B45309', size:20, par:{spacing:{after:40}}});
-    for (const r of list) {
-      k++; toast(`Fiche ${k} sur ${list.length}…`, 60000);
+    /* les fiches sont préparées 4 par 4 (plans et photos demandés en parallèle), puis rangées dans l'ordre */
+    let fait = 0;
+    const build = async r => { const kids = [];
       if (!r.multi && (r.an.parcs || []).some(q => !q.oid)) await analyse(r);
       const f = fiche(r), c = r.an.c;
       kids.push(p(f.titre, {bold:true, hl:'yellow', par:{spacing:{before:240, after:160}}}));
@@ -974,7 +976,7 @@ $('bExpDoc').onclick = async () => {
         else { kids.push(todo(`[Insérer l'en-tête de la note d'information d'urbanisme ${q.ref}]`)); kids.push(link('Ouvrir la note ' + q.ref, niuUrl(q))); }
       }
       let planOk = false;
-      if ($('planAuto').checked && f.pl.length) { try { const cvs = await Promise.all(f.pl.map(q => planPrint(q.ref)));
+      if ($('planAuto').checked && f.pl.length) { try { const cvs = await Promise.all(f.pl.map(q => planPrint(q.ref).catch(() => new Promise(z => setTimeout(z, 2000)).then(() => planPrint(q.ref)))));
           for (const cv of cvs) kids.push(img(await canvasBytes(cv), cv.width, cv.height)); planOk = true; } catch(e) { console.warn(e); } }
       if ($('planAuto').checked && !planOk) { try { kids.push(img(await planAuto(r, f), 1500, 1000)); planOk = true; } catch(e) { console.warn(e); } }
       if (!planOk) { for (const q of f.pl) { kids.push(todo(`[Insérer la capture du plan interactif : parcelle ${q.ref} sélectionnée, fenêtre « Parcelle cadastrale » ouverte]`)); if (piUrl(q)) kids.push(link('Ouvrir le plan interactif sur la parcelle ' + q.ref, piUrl(q))); }
@@ -984,7 +986,10 @@ $('bExpDoc').onclick = async () => {
       if (!aerOk) kids.push(todo(f.partiel ? '[Insérer la vue aérienne Google Maps et y entourer la partie concernée]' : '[Insérer la vue aérienne Google Maps]'));
       if (!aerOk) kids.push(link('Ouvrir Google Maps à cet endroit', `https://www.google.com/maps/@${c[1]},${c[0]},150m/data=!3m1!1e3`));
       if ($('withMaps').checked) { try { const m = await ficheMaps(r); kids.push(p('Annexe de travail (cartes générées par l\'outil, hors format) :', {it:true, size:18, color:'666666'})); kids.push(img(m.plan, 1200, 800, 420)); kids.push(img(m.ortho, 1200, 800, 420)); } catch(e) {} }
-    }
+      fait++; toast(`Fiches prêtes : ${fait} sur ${list.length}…`, 120000); return kids; };
+    const parts = new Array(list.length); let next = 0;
+    await Promise.all(Array.from({length:Math.min(4, list.length)}, async () => { while (next < list.length) { const i = next++; try { parts[i] = await build(list[i]); } catch(e) { console.warn(e); parts[i] = [p(fiche(list[i]).titre, {bold:true, hl:'yellow'}), todo('[Fiche incomplète : ' + e.message + ']')]; } } }));
+    parts.forEach(x => kids.push(...x));
     const doc = new D2.Document({sections:[{properties:{page:{margin:{top:1417, bottom:1417, left:1417, right:1417}}}, children:kids}]});
     const blob = await D2.Packer.toBlob(doc);
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `Fiches reperages ${who()} ${stamp()}.docx`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);

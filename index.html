@@ -393,7 +393,11 @@ async function arcEnv(url, bb, fields){
 }
 async function wmsGet(layer, bb, W, H, fmt){
   const u = `${GP}wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=${layer}&STYLES=&CRS=EPSG:4326&BBOX=${bb[1]},${bb[0]},${bb[3]},${bb[2]}&WIDTH=${W}&HEIGHT=${H}&FORMAT=${encodeURIComponent(fmt)}`;
-  const r = await fetch(u); if (!r.ok) throw new Error('service IGN ' + r.status); return r;
+  /* le service de l'IGN renvoie parfois une erreur passagère (502, 503) sur les grandes images : on réessaie jusqu'à 4 fois */
+  let last = '';
+  for (let k = 0; k < 5; k++) { if (k) await new Promise(z => setTimeout(z, 1500 * 2 ** (k - 1)));
+    try { const r = await fetch(u); if (r.ok) return r; last = 'service IGN ' + r.status; if (r.status < 500 && r.status !== 429) break; } catch(e) { last = 'service IGN injoignable'; } }
+  throw new Error(last);
 }
 async function wfsVeg(bb){
   try { let all = [], start = 0;
@@ -423,8 +427,10 @@ async function detect(){
     const la0 = (bb[1] + bb[3]) / 2, wm = (bb[2] - bb[0]) * 111320 * Math.cos(la0 * Math.PI / 180), hm = (bb[3] - bb[1]) * 111132;
     const res = Math.max(1, Math.max(wm, hm) / 2048), W = Math.round(wm / res), H = Math.round(hm / res), pxA = res * res, N = W * H;
     detSt('Lecture des hauteurs (laser IGN), de la photo infrarouge, des protections et du cadastre…');
-    const [hr, ir, e1, e2, e3, pc, rg25, veg, zz] = await Promise.all([wmsGet(MNHL, bb, W, H, 'image/x-bil;bits=32'), wmsGet('ORTHOIMAGERY.ORTHOPHOTOS.IRC', bb, W, H, 'image/png'),
-      arcEnv(RG + '22', bb), arcEnv(RG + '23', bb), arcEnv(RG + '24', bb), arcEnv(PARC, bb, 'surface'), wmsGet('ORTHOIMAGERY.ORTHOPHOTOS', bb, W, H, 'image/png'), wfsVeg(bb), arcEnv(RG + '39', bb, 'libelle')]);
+    /* les trois grandes images de l'IGN l'une après l'autre (en parallèle, le service sature), le reste en même temps */
+    const imgs = (async () => { const a = await wmsGet(MNHL, bb, W, H, 'image/x-bil;bits=32'); const b = await wmsGet('ORTHOIMAGERY.ORTHOPHOTOS.IRC', bb, W, H, 'image/png'); const c = await wmsGet('ORTHOIMAGERY.ORTHOPHOTOS', bb, W, H, 'image/png'); return [a, b, c]; })();
+    const [[hr, ir, rg25], e1, e2, e3, pc, veg, zz] = await Promise.all([imgs,
+      arcEnv(RG + '22', bb), arcEnv(RG + '23', bb), arcEnv(RG + '24', bb), arcEnv(PARC, bb, 'surface'), wfsVeg(bb), arcEnv(RG + '39', bb, 'libelle')]);
     const h = new Float32Array(await hr.arrayBuffer()); if (h.length < N) throw new Error('hauteurs incomplètes');
     detSt('Repérage et tri des arbres…');
     const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx = cv.getContext('2d', {willReadFrequently:true});
@@ -490,12 +496,12 @@ function renderDet(){
   $('grp').innerHTML = list.slice(0, 40).map(o => `<li data-g="${o.id}"><span>≈ ${m2(o.m2)} · jusqu'à ${Math.round(o.hm)} m${o.why.length ? `<br><small style="color:#8a4b20">${esc(o.why.join(' · '))}</small>` : ''}</span><button data-c="${o.id}">Repérer</button></li>`).join('');
   const todo = kept.filter(o => !covered(o)).length;
   $('bAll').style.display = only && todo ? 'block' : 'none';
-  $('bAll').textContent = `Créer les repérages des ${Math.min(todo, 40)} ensembles retenus`;
+  $('bAll').textContent = `Créer les repérages des ${todo} ensembles retenus`;
 }
 const covered = o => reps.some(r => r.geom.type !== 'Point' && (() => { try { return turf.booleanPointInPolygon([o.lon, o.lat], turf.feature(r.geom.type === 'LineString' ? turf.buffer(turf.feature(r.geom), 5, {units:'meters'}).geometry : r.geom)); } catch(e) { return false; } })());
 $('detPert').addEventListener('change', renderDet);
 $('bAll').addEventListener('click', async () => {
-  const todo = D.groups.filter(o => o.ok && !covered(o)).sort((a, b) => b.score - a.score).slice(0, 40);
+  const todo = D.groups.filter(o => o.ok && !covered(o)).sort((a, b) => b.score - a.score);
   if (!todo.length || !confirm(`Créer ${todo.length} repérages à partir des ensembles retenus ?`)) return;
   const btn = $('bAll'); btn.disabled = true;
   for (let k = 0; k < todo.length; k++) {

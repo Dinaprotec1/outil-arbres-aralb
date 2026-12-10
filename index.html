@@ -391,13 +391,22 @@ async function arcEnv(url, bb, fields){
   }
   return all;
 }
-async function wmsGet(layer, bb, W, H, fmt){
+async function wmsGet(layer, bb, W, H, fmt, tries = 5){
   const u = `${GP}wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=${layer}&STYLES=&CRS=EPSG:4326&BBOX=${bb[1]},${bb[0]},${bb[3]},${bb[2]}&WIDTH=${W}&HEIGHT=${H}&FORMAT=${encodeURIComponent(fmt)}`;
   /* le service de l'IGN renvoie parfois une erreur passagère (502, 503) sur les grandes images : on réessaie jusqu'à 4 fois */
   let last = '';
-  for (let k = 0; k < 5; k++) { if (k) await new Promise(z => setTimeout(z, 1500 * 2 ** (k - 1)));
+  for (let k = 0; k < tries; k++) { if (k) await new Promise(z => setTimeout(z, 1500 * 2 ** (k - 1)));
     try { const r = await fetch(u); if (r.ok) return r; last = 'service IGN ' + r.status; if (r.status < 500 && r.status !== 429) break; } catch(e) { last = 'service IGN injoignable'; } }
   throw new Error(last);
+}
+/* image de l'IGN dessinée dans un canevas ; si le service refuse l'image entière (trop grande), on la demande en 4 morceaux */
+async function wmsCanvas(layer, bb, W, H, fmt){
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const c = cv.getContext('2d', {willReadFrequently:true});
+  try { const r = await wmsGet(layer, bb, W, H, fmt, 2); c.drawImage(await createImageBitmap(await r.blob()), 0, 0, W, H); return cv; } catch(e) {}
+  const mx = (bb[0] + bb[2]) / 2, my = (bb[1] + bb[3]) / 2, w1 = Math.round(W / 2), h1 = Math.round(H / 2);
+  const parts = [[bb[0], my, mx, bb[3], 0, 0, w1, h1], [mx, my, bb[2], bb[3], w1, 0, W - w1, h1], [bb[0], bb[1], mx, my, 0, h1, w1, H - h1], [mx, bb[1], bb[2], my, w1, h1, W - w1, H - h1]];
+  for (const [a, b, d, e, x, y, w, h] of parts) { const r = await wmsGet(layer, [a, b, d, e], w, h, fmt); c.drawImage(await createImageBitmap(await r.blob()), x, y, w, h); }
+  return cv;
 }
 async function wfsVeg(bb){
   try { let all = [], start = 0;
@@ -428,14 +437,14 @@ async function detect(){
     const res = Math.max(1, Math.max(wm, hm) / 2048), W = Math.round(wm / res), H = Math.round(hm / res), pxA = res * res, N = W * H;
     detSt('Lecture des hauteurs (laser IGN), de la photo infrarouge, des protections et du cadastre…');
     /* les trois grandes images de l'IGN l'une après l'autre (en parallèle, le service sature), le reste en même temps */
-    const imgs = (async () => { const a = await wmsGet(MNHL, bb, W, H, 'image/x-bil;bits=32'); const b = await wmsGet('ORTHOIMAGERY.ORTHOPHOTOS.IRC', bb, W, H, 'image/png'); const c = await wmsGet('ORTHOIMAGERY.ORTHOPHOTOS', bb, W, H, 'image/png'); return [a, b, c]; })();
+    const imgs = (async () => { const a = await wmsGet(MNHL, bb, W, H, 'image/x-bil;bits=32'); const b = await wmsCanvas('ORTHOIMAGERY.ORTHOPHOTOS.IRC', bb, W, H, 'image/png'); const c = await wmsCanvas('ORTHOIMAGERY.ORTHOPHOTOS', bb, W, H, 'image/jpeg'); return [a, b, c]; })();
     const [[hr, ir, rg25], e1, e2, e3, pc, veg, zz] = await Promise.all([imgs,
       arcEnv(RG + '22', bb), arcEnv(RG + '23', bb), arcEnv(RG + '24', bb), arcEnv(PARC, bb, 'surface'), wfsVeg(bb), arcEnv(RG + '39', bb, 'libelle')]);
     const h = new Float32Array(await hr.arrayBuffer()); if (h.length < N) throw new Error('hauteurs incomplètes');
     detSt('Repérage et tri des arbres…');
     const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx = cv.getContext('2d', {willReadFrequently:true});
-    cx.drawImage(await createImageBitmap(await ir.blob()), 0, 0, W, H); const irc = cx.getImageData(0, 0, W, H).data;
-    cx.clearRect(0, 0, W, H); cx.drawImage(await createImageBitmap(await rg25.blob()), 0, 0, W, H); const rgb = cx.getImageData(0, 0, W, H).data;
+    cx.drawImage(ir, 0, 0, W, H); const irc = cx.getImageData(0, 0, W, H).data;
+    cx.clearRect(0, 0, W, H); cx.drawImage(rg25, 0, 0, W, H); const rgb = cx.getImageData(0, 0, W, H).data;
     const X = lo => (lo - bb[0]) / (bb[2] - bb[0]) * W, Y = la => (bb[3] - la) / (bb[3] - bb[1]) * H;
     const raster = (feats, keep) => { cx.clearRect(0, 0, W, H); cx.fillStyle = '#000';
       for (const f of feats) { if (keep && !keep(f)) continue; const rg = f.geometry && f.geometry.rings; if (!rg) continue; cx.beginPath();

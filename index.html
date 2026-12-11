@@ -604,7 +604,9 @@ function fiche(r){
   const dem = r.dem || '[protection à choisir]';
   const nonCad = a.area && a.nonCad / a.area > 0.5;
   const refs = pl.map(p => p.ref).join(' ');
-  const titre = pl.length && !nonCad ? `Parcelle${pl.length > 1 ? 's' : ''} ${refs}` : `Secteur ${voie(r.lieu || a.adr || '')}`.trim();
+  /* terrain non cadastré : la rue la plus proche si on la connaît, sinon la zone du PLUm (comme « Parcelle US sur parcelle VB 114 » chez Guillaume) */
+  const rue = voie(r.lieu || a.adr || '');
+  const titre = pl.length && !nonCad ? `Parcelle${pl.length > 1 ? 's' : ''} ${refs}` : rue ? `Secteur ${rue}` : `Zone ${zp}`;
   let phrase;
   if (pl.length && !nonCad) {
     const boisee = r.type === 'Bois ou bosquet' && pl.length === 1 ? ' boisée' : '';
@@ -620,14 +622,14 @@ function fiche(r){
       : `L’ARALB demande le classement ${zp} en ${dem} ${lot} ${refs}${prec.replace("'", '’')}.`;
   } else {
     const quoi = r.type === "Alignement d'arbres" ? "des arbres d'alignement" : r.type === 'Arbre isolé' ? "de l'arbre" : r.type === 'Haie' ? 'de la haie' : r.type === 'Espace vert arboré' ? "de l'espace vert arboré" : 'des arbres';
-    const sing = ['Arbre isolé', 'Haie', 'Espace vert arboré'].includes(r.type), ou = deLieu(r.lieu || a.adr || '');
+    const sing = ['Arbre isolé', 'Haie', 'Espace vert arboré'].includes(r.type), ou = rue ? ' au niveau ' + deLieu(rue) : '';
     phrase = r.dem === 'EPP + EBC alignement'
-      ? `L’ARALB demande le classement ${zp} en EPP ${quoi.replace("'", '’')} entouré${sing ? '' : 's'} au niveau ${ou}, sur un terrain non cadastré, et EBC pour les arbres d’alignement.`
-      : `L’ARALB demande le classement ${zp} en ${dem} ${quoi.replace("'", '’')} entouré${sing ? '' : 's'} au niveau ${ou}, sur un terrain non cadastré.`;
+      ? `L’ARALB demande le classement ${zp} en EPP ${quoi.replace("'", '’')} entouré${sing ? '' : 's'}${ou}, sur un terrain non cadastré, et EBC pour les arbres d’alignement.`
+      : `L’ARALB demande le classement ${zp} en ${dem} ${quoi.replace("'", '’')} entouré${sing ? '' : 's'}${ou}, sur un terrain non cadastré.`;
   }
   const ctx = [String(r.obs || '').trim(), r.rem ? 'Arbres remarquables.' : ''].filter(Boolean).join(' ');
   const partiel = pl.length && r.type !== 'Arbre isolé' && pl.some(p => p.surf && p.m2 / p.surf < 0.6);
-  return {titre, phrase, ctx, pl, partiel, dejaG};
+  return {titre, phrase, ctx, pl, plAll, partiel, dejaG};
 }
 /* « Avenue Boris Vian, Nantes » → « Avenue Boris Vian » (titre) et « de l’avenue Boris Vian » (phrase) */
 function voie(t){ return String(t || '').replace(/,?\s*(\d{5}\s*)?Nantes\s*$/i, '').replace(/^\d+[a-z]?\s+(bis|ter)?\s*/i, '').trim(); }
@@ -960,7 +962,7 @@ $('bExpDoc').onclick = async () => {
   const dejaG = list.filter(r => fiche(r).dejaG);
   /* terrains non cadastrés sans adresse : on cherche la voie la plus proche (rayon élargi) */
   for (const r of list) { const a = r.an; if (!a || r.lieu || a.adr || !(a.area && a.nonCad / a.area > 0.5)) continue;
-    for (const rad of [100, 300]) { try { const c = a.c; const g = await fetch(`${GP}geocodage/reverse?lon=${c[0]}&lat=${c[1]}&index=address&searchgeom=${encodeURIComponent(JSON.stringify({type:'Circle', coordinates:[c[0], c[1]], radius:rad}))}&limit=1`).then(x => x.json());
+    for (const rad of [100]) { try { const c = a.c; const g = await fetch(`${GP}geocodage/reverse?lon=${c[0]}&lat=${c[1]}&index=address&searchgeom=${encodeURIComponent(JSON.stringify({type:'Circle', coordinates:[c[0], c[1]], radius:rad}))}&limit=1`).then(x => x.json());
       const q = g.features?.[0]?.properties; if (q && (q.street || q.name)) { a.adr = q.street || q.name; break; } } catch(e) {} } }
   list = list.filter(r => !dejaG.includes(r));
   /* regroupement : une seule fiche par parcelle (ou groupe de parcelles) et par protection, comme dans les fiches de Guillaume */
@@ -981,9 +983,10 @@ $('bExpDoc').onclick = async () => {
       an:{...base.an, area, zones:Object.values(zs).sort((a, b) => b.m2 - a.m2), nonCad:g.reduce((t, r) => t + (r.an.nonCad || 0), 0)},
       prolonge:g.some(r => r.det && r.det.why && r.det.why.some(w => /prolonge/.test(w))) }; });
   list.forEach(r => { if (r.multi) r.obs = (grp.get([...grp.keys()].find(k => grp.get(k)[0].id + '-grp' === r.id)) || []).map(x => x.obsAuto ? '' : String(x.obs || '').trim()).filter(Boolean).join(' '); });
+  if (!list.length) return toast(dejaG.length ? 'Rien de nouveau : ces parcelles sont déjà dans le relevé de Guillaume.' : 'Aucune fiche à créer.', 6000);
   const manq = [...new Set(list.flatMap(r => fiche(r).pl.map(q => q.ref)).filter(k => !NOTES[k]))];
   const resume = list.map(r => `· ${fiche(r).titre} — ${r.dem === 'EPP + EBC alignement' ? 'EPP, et EBC pour les alignements' : r.dem}`).join('\n');
-  if (!confirm(`${list.length} fiche(s) vont être créées${n0 - dejaG.length > nAvant ? ` (${n0 - dejaG.length - nAvant} doublon(s) ou petit(s) morceau(x) retiré(s))` : ''}${nAvant > list.length ? `, les repérages d'une même parcelle étant regroupés sur une seule fiche` : ''} :\n\n${resume.slice(0, 1400)}${resume.length > 1400 ? '\n…' : ''}${dejaG.length ? `\n\nDéjà dans le relevé de Guillaume, donc non refait : ${[...new Set(dejaG.flatMap(r => fiche(r).pl.map(q => q.ref)))].join(', ')}` : ''}${manq.length ? `\n\nNotes d'urbanisme pas encore jointes : ${manq.join(', ')} (un lien sera mis à leur place)` : ''}\n\nContinuer ?`)) return;
+  if (!confirm(`${list.length} fiche(s) vont être créées${n0 - dejaG.length > nAvant ? ` (${n0 - dejaG.length - nAvant} doublon(s) ou petit(s) morceau(x) retiré(s))` : ''}${nAvant > list.length ? `, les repérages d'une même parcelle étant regroupés sur une seule fiche` : ''} :\n\n${resume.slice(0, 1400)}${resume.length > 1400 ? '\n…' : ''}${dejaG.length ? `\n\nDéjà dans le relevé de Guillaume, donc non refait : ${[...new Set(dejaG.flatMap(r => fiche(r).plAll.map(q => q.ref)))].join(', ')}` : ''}${manq.length ? `\n\nNotes d'urbanisme pas encore jointes : ${manq.join(', ')} (un lien sera mis à leur place)` : ''}\n\nContinuer ?`)) return;
   const btn = $('bExpDoc'); btn.disabled = true;
   try {
     toast('Préparation des fiches Word…', 60000);

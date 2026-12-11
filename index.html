@@ -220,7 +220,8 @@ const toast = (m, ms=2500) => { const t=$('toast'); t.textContent=m; t.style.dis
 /* ---------- données ---------- */
 let reps = [];
 try { reps = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch(e) { reps = []; }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(reps)); } catch(e) { toast("Enregistrement impossible dans ce navigateur : exporte tes repérages."); } };
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(reps, (k, v) => k === 'geom' ? roundGeom(v) : v)); }
+  catch(e) { toast("Attention : ce navigateur est plein, les derniers repérages ne sont pas enregistrés. Clique sur « Enregistrer mes repérages » pour les garder.", 10000); } };
 try { $('qui').value = localStorage.getItem(KEY+'-qui') || ''; } catch(e) {}
 $('qui').addEventListener('change', () => { try { localStorage.setItem(KEY+'-qui', $('qui').value.trim()); } catch(e) {} });
 
@@ -557,8 +558,12 @@ function groupGeom(g){
   }
   if (poly) { try { poly = turf.buffer(poly, cm / 2, {units:'meters'}); } catch(e) {} }
   if (!poly) poly = turf.convex(fc);
-  return poly ? poly.geometry : {type:'Point', coordinates:[g.lon, g.lat]};
+  if (!poly) return {type:'Point', coordinates:[g.lon, g.lat]};
+  /* contour allégé (précision d'environ 1 m) : sinon chaque repérage pèse 50 Ko et le navigateur ne peut plus tout enregistrer */
+  try { poly = turf.simplify(poly, {tolerance:0.00001, highQuality:false}); } catch(e) {}
+  return roundGeom(poly.geometry);
 }
+function roundGeom(g){ const rd = c => typeof c[0] === 'number' ? [Math.round(c[0] * 1e6) / 1e6, Math.round(c[1] * 1e6) / 1e6] : c.map(rd); return g && g.coordinates ? {type:g.type, coordinates:rd(g.coordinates)} : g; }
 function createFromGroup(id, silent){
   const g = D.G && D.G[id]; if (!g) return null;
   map.closePopup();

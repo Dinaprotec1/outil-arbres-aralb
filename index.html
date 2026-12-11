@@ -596,13 +596,15 @@ function autoObs(r){
 function fiche(r){
   /* parcelles citées (choix du 10 décembre) : celles qui portent une vraie part du bois, au moins 2 000 m² ou 40 % de sa surface ; toujours au moins la principale */
   const a = r.an || {}; const ps = (a.parcs || []).slice().sort((x, y) => y.m2 - x.m2);
-  const pl = ps.filter((p, i) => (i === 0 && p.m2 >= 20) || p.m2 >= 2000 || p.m2 >= 0.4 * (a.area || 0));
+  const plAll = r.plFixed || ps.filter((p, i) => (i === 0 && p.m2 >= 20) || p.m2 >= 2000 || p.m2 >= 0.4 * (a.area || 0));
+  /* les parcelles déjà dans le relevé de Guillaume ne sont pas redemandées */
+  const pl = plAll.filter(p => !GUILLAUME.includes(p.id)), dejaG = plAll.length > 0 && !pl.length;
   const zs = (a.zones || []).filter((z, i) => i === 0 || z.m2 >= 0.15 * (a.area || 1)).map(z => z.lib);
-  const zp = zs.length ? zs.map(z => z.toUpperCase()).join(' et ') : '[zone]';
+  const zu = zs.map(z => z.toUpperCase()), zp = zu.length > 1 ? zu.slice(0, -1).join(', ') + ' et ' + zu[zu.length - 1] : zu[0] || '[zone]';
   const dem = r.dem || '[protection à choisir]';
   const nonCad = a.area && a.nonCad / a.area > 0.5;
   const refs = pl.map(p => p.ref).join(' ');
-  const titre = pl.length && !nonCad ? `Parcelle${pl.length > 1 ? 's' : ''} ${refs}` : `Secteur ${r.lieu || a.adr || ''}`.trim();
+  const titre = pl.length && !nonCad ? `Parcelle${pl.length > 1 ? 's' : ''} ${refs}` : `Secteur ${voie(r.lieu || a.adr || '')}`.trim();
   let phrase;
   if (pl.length && !nonCad) {
     const boisee = r.type === 'Bois ou bosquet' && pl.length === 1 ? ' boisée' : '';
@@ -618,15 +620,22 @@ function fiche(r){
       : `L’ARALB demande le classement ${zp} en ${dem} ${lot} ${refs}${prec.replace("'", '’')}.`;
   } else {
     const quoi = r.type === "Alignement d'arbres" ? "des arbres d'alignement" : r.type === 'Arbre isolé' ? "de l'arbre" : r.type === 'Haie' ? 'de la haie' : r.type === 'Espace vert arboré' ? "de l'espace vert arboré" : 'des arbres';
-    const sing = ['Arbre isolé', 'Haie', 'Espace vert arboré'].includes(r.type), ou = r.lieu || a.adr || '[lieu]';
+    const sing = ['Arbre isolé', 'Haie', 'Espace vert arboré'].includes(r.type), ou = deLieu(r.lieu || a.adr || '');
     phrase = r.dem === 'EPP + EBC alignement'
-      ? `L’ARALB demande le classement ${zp} en EPP ${quoi.replace("'", '’')} entouré${sing ? '' : 's'} au niveau de ${ou}, sur un terrain non cadastré, et EBC pour les arbres d’alignement.`
-      : `L’ARALB demande le classement ${zp} en ${dem} ${quoi.replace("'", '’')} entouré${sing ? '' : 's'} au niveau de ${ou}, sur un terrain non cadastré.`;
+      ? `L’ARALB demande le classement ${zp} en EPP ${quoi.replace("'", '’')} entouré${sing ? '' : 's'} au niveau ${ou}, sur un terrain non cadastré, et EBC pour les arbres d’alignement.`
+      : `L’ARALB demande le classement ${zp} en ${dem} ${quoi.replace("'", '’')} entouré${sing ? '' : 's'} au niveau ${ou}, sur un terrain non cadastré.`;
   }
   const ctx = [String(r.obs || '').trim(), r.rem ? 'Arbres remarquables.' : ''].filter(Boolean).join(' ');
   const partiel = pl.length && r.type !== 'Arbre isolé' && pl.some(p => p.surf && p.m2 / p.surf < 0.6);
-  return {titre, phrase, ctx, pl, partiel};
+  return {titre, phrase, ctx, pl, partiel, dejaG};
 }
+/* « Avenue Boris Vian, Nantes » → « Avenue Boris Vian » (titre) et « de l’avenue Boris Vian » (phrase) */
+function voie(t){ return String(t || '').replace(/,?\s*(\d{5}\s*)?Nantes\s*$/i, '').replace(/^\d+[a-z]?\s+(bis|ter)?\s*/i, '').trim(); }
+function deLieu(t){ const v = voie(t); if (!v) return '[lieu à préciser]';
+  const m = v.match(/^(rue|avenue|boulevard|chemin|allée|impasse|place|route|quai|square|cours|passage|sentier|rond-point|esplanade|parc|square|venelle|mail)\b\s*(.*)$/i);
+  if (!m) return 'de ' + v;
+  const w = m[1].toLowerCase(), art = {rue:'de la ', avenue:'de l’', boulevard:'du ', chemin:'du ', 'allée':'de l’', impasse:'de l’', place:'de la ', route:'de la ', quai:'du ', square:'du ', cours:'du ', passage:'du ', sentier:'du ', 'rond-point':'du ', esplanade:'de l’', parc:'du ', venelle:'de la ', mail:'du '}[w] || 'de ';
+  return art + w + ' ' + m[2]; }
 function ficheTexte(r){
   const f = fiche(r);
   return `${f.titre}\n\n${f.phrase}${f.ctx ? '\n' + f.ctx : ''}`;
@@ -782,7 +791,7 @@ $('filePdf').onchange = async e => {
 };
 /* images des fiches en JPEG (fichier Word 8 à 10 fois plus léger) ; en-têtes des notes en PNG pour garder un texte net */
 const canvasBytes = (cv, png) => { let c = cv; if (!png) { c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(cv, 0, 0); }
-  return new Promise(res => c.toBlob(b => b.arrayBuffer().then(a => res(new Uint8Array(a))), png ? 'image/png' : 'image/jpeg', 0.86)); };
+  return new Promise(res => c.toBlob(b => b.arrayBuffer().then(a => res(new Uint8Array(a))), png ? 'image/png' : 'image/jpeg', 0.78)); };
 async function noteCrop(buf){
   const pdf = await pdfjsLib.getDocument({data: buf.slice(0)}).promise; const page = await pdf.getPage(1);
   const s = 2.2, vp = page.getViewport({scale:s}); const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height;
@@ -948,19 +957,27 @@ $('bExpDoc').onclick = async () => {
     else for (const k of kept) { if (poly(k) && r.geom.type === 'Point') { try { if (turf.booleanPointInPolygon(turf.point(r.geom.coordinates), turf.feature(k.geom))) { dup = true; break; } } catch(e) {} } }
     if (!dup) kept.push(r); }
   list = kept; save(); renderList();
-  const dejaG = list.filter(r => { const pl = fiche(r).pl; return pl.length && pl.every(q => GUILLAUME.includes(q.id)); });
+  const dejaG = list.filter(r => fiche(r).dejaG);
+  /* terrains non cadastrés sans adresse : on cherche la voie la plus proche (rayon élargi) */
+  for (const r of list) { const a = r.an; if (!a || r.lieu || a.adr || !(a.area && a.nonCad / a.area > 0.5)) continue;
+    for (const rad of [100, 300]) { try { const c = a.c; const g = await fetch(`${GP}geocodage/reverse?lon=${c[0]}&lat=${c[1]}&index=address&searchgeom=${encodeURIComponent(JSON.stringify({type:'Circle', coordinates:[c[0], c[1]], radius:rad}))}&limit=1`).then(x => x.json());
+      const q = g.features?.[0]?.properties; if (q && (q.street || q.name)) { a.adr = q.street || q.name; break; } } catch(e) {} } }
   list = list.filter(r => !dejaG.includes(r));
   /* regroupement : une seule fiche par parcelle (ou groupe de parcelles) et par protection, comme dans les fiches de Guillaume */
   const nAvant = list.length, grp = new Map(), out = [];
-  for (const r of list) { const f = fiche(r); if (!f.pl.length) { out.push(r); continue; }
-    const key = f.pl.map(q => q.ref).sort().join(' ') + '|' + r.dem; if (!grp.has(key)) { grp.set(key, []); out.push(key); } grp.get(key).push(r); }
+  const cad = list.filter(r => fiche(r).pl.length && !(r.an.area && r.an.nonCad / r.an.area > 0.5)), par = cad.map((_, i) => i);
+  const find = i => par[i] === i ? i : (par[i] = find(par[i]));
+  const owner = new Map(); cad.forEach((r, i) => fiche(r).pl.forEach(q => { const k = q.ref + '|' + r.dem; if (owner.has(k)) par[find(i)] = find(owner.get(k)); else owner.set(k, i); }));
+  const key = new Map(); cad.forEach((r, i) => key.set(r, 'g' + find(i)));
+  for (const r of list) { if (!key.has(r)) { out.push(r); continue; } const k = key.get(r); if (!grp.has(k)) { grp.set(k, []); out.push(k); } grp.get(k).push(r); }
   list = out.map(x => { if (typeof x !== 'string') return x; const g = grp.get(x); if (g.length === 1) return g[0];
     const base = g[0], polys = [], zs = {};
     for (const r of g) { let ge = r.geom; if (!/Polygon/.test(ge.type)) ge = turf.buffer(turf.feature(ge), ge.type === 'Point' ? 6 : 4, {units:'meters'}).geometry;
       (ge.type === 'Polygon' ? [ge.coordinates] : ge.coordinates).forEach(c => polys.push(c));
       (r.an.zones || []).forEach(z => { zs[z.lib] = zs[z.lib] || {...z, m2:0}; zs[z.lib].m2 += z.m2; }); }
     const area = g.reduce((t, r) => t + (r.an.area || 0), 0);
-    return {...base, id:base.id + '-grp', multi:g.length, geom:{type:'MultiPolygon', coordinates:polys},
+    const plU = new Map(); g.forEach(r => fiche(r).pl.forEach(q => { const o = plU.get(q.ref); if (!o || q.m2 > o.m2) plU.set(q.ref, q); }));
+    return {...base, id:base.id + '-grp', multi:g.length, plFixed:[...plU.values()].sort((x, y) => y.m2 - x.m2), geom:{type:'MultiPolygon', coordinates:polys},
       an:{...base.an, area, zones:Object.values(zs).sort((a, b) => b.m2 - a.m2), nonCad:g.reduce((t, r) => t + (r.an.nonCad || 0), 0)},
       prolonge:g.some(r => r.det && r.det.why && r.det.why.some(w => /prolonge/.test(w))) }; });
   list.forEach(r => { if (r.multi) r.obs = (grp.get([...grp.keys()].find(k => grp.get(k)[0].id + '-grp' === r.id)) || []).map(x => x.obsAuto ? '' : String(x.obs || '').trim()).filter(Boolean).join(' '); });
